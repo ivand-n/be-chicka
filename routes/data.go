@@ -20,4 +20,6 @@ func RegisterDataRoutes(router *mux.Router, db *sql.DB) {
 	router.HandleFunc("/api/penjarangan/{id_lantai}/{id}", middleware.AuthMiddleware(models.GetPenjaranganById(db)).ServeHTTP).Methods("GET")
 	router.HandleFunc("/api/penjarangan/{id_lantai}/{id}", middleware.AuthMiddleware(models.UpdatePenjarangan(db)).ServeHTTP).Methods("PUT")
 	router.HandleFunc("/api/penjarangan/{id_lantai}/{id}", middleware.AuthMiddleware(models.DeletePenjarangan(db)).ServeHTTP).Methods("DELETE")
+
+	router.HandleFunc("/api/prediksi/{id_lantai}", middleware.AuthMiddleware(models.GetPredict(db)).ServeHTTP).Methods("GET")
 }

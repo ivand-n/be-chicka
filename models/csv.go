@@ -4,11 +4,50 @@ import (
 	"api/middleware"
 	"database/sql"
 	"encoding/csv"
+	"fmt"
 	"net/http"
 	"strconv"
 
 	"github.com/gorilla/mux"
 )
+
+func GenerateMonitoringConclusion(db *sql.DB, idLantai string) (map[string]interface{}, error) {
+    var totalMati, totalCuling, minBB, maxBB int
+    var avgDeplesi, avgDH, avgFCR, avgIP float64
+    var countRecords int
+
+    err := db.QueryRow(`
+        SELECT 
+            COUNT(*) as count,
+            SUM(CAST(mati AS DECIMAL)) as total_mati,
+            SUM(CAST(culing AS DECIMAL)) as total_culing,
+            MIN(CAST(bb_ekor AS DECIMAL)) as min_bb,
+            MAX(CAST(bb_ekor AS DECIMAL)) as max_bb,
+            AVG(CAST(deplesi_persen AS DECIMAL)) as avg_deplesi,
+            AVG(CAST(dh AS DECIMAL)) as avg_dh,
+            AVG(CAST(fcr AS DECIMAL)) as avg_fcr,
+            AVG(CAST(ip AS DECIMAL)) as avg_ip
+        FROM monit WHERE id_lantai = ?
+    `, idLantai).Scan(&countRecords, &totalMati, &totalCuling, &minBB, &maxBB, &avgDeplesi, &avgDH, &avgFCR, &avgIP)
+
+    if err != nil {
+        return nil, err
+    }
+
+    conclusion := map[string]interface{}{
+        "total_records":  countRecords,
+        "total_mati":     totalMati,
+        "total_culing":   totalCuling,
+        "min_bb":         minBB,
+        "max_bb":         maxBB,
+        "avg_deplesi":    avgDeplesi,
+        "avg_dh":         avgDH,
+        "avg_fcr":        avgFCR,
+        "avg_ip":         avgIP,
+    }
+
+    return conclusion, nil
+}
 
 func ExportKandangCSV(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -39,7 +78,7 @@ func ExportKandangCSV(db *sql.DB) http.HandlerFunc {
 		writer := csv.NewWriter(w)
 		defer writer.Flush()
 
-		// Tulis info kandang
+		writer.Write([]string{"LAPORAN MONITORING AYAM BROILER"})
 		writer.Write([]string{"Data Kandang"})
 		writer.Write([]string{"Nama", "Tingkat", "Kapasitas", "Alamat", "Status"})
 		writer.Write([]string{nama, strconv.Itoa(tingkat), strconv.Itoa(kapasitas), alamat, strconv.FormatBool(status)})
@@ -101,18 +140,34 @@ func ExportKandangCSV(db *sql.DB) http.HandlerFunc {
 
 			// Data monitoring untuk lantai ini
 			writer.Write([]string{"Data Monitoring Lantai " + noLantai})
-			writer.Write([]string{"Umur", "Mati", "Culing", "Konsumsi", "BB/Ekor", "Sisa Ayam", "Deplesi", "Deplesi %", "Daya Hidup", "Cum Pakan", "gr/ekor/hari", "Cum Kons Pakan", "Karung", "ADG/PBBH", "FCR", "IP"})
-			rowsMonit, err := db.Query(`SELECT umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip FROM monit WHERE id_lantai = ? ORDER BY umur ASC`, idLantai)
+			writer.Write([]string{"Umur", "Mati", "Culing", "Konsumsi", "BB/Ekor", "Sisa Ayam", "Deplesi", "Deplesi %", "Daya Hidup", "Cum Pakan", "gr/ekor/hari", "Cum Kons Pakan", "Karung", "ADG/PBBH", "FCR", "IP", "Prediksi", "Status Anomali", "Skor Anomali"})
+			rowsMonit, err := db.Query(`SELECT monit.umur, monit.mati, monit.culing, monit.konsumsi, monit.bb_ekor, monit.sisa_ayam, monit.deplesi, monit.deplesi_persen, monit.dh, monit.cum_pakan, monit.gr_ekor_hari, monit.cum_kons_pakan, monit.karung, monit.adg_pbbh, monit.fcr, monit.ip, predict.predict, predict.anomali, predict.score FROM monit 
+										left join predict on monit.id_monit = predict.monit_id WHERE id_lantai = ? 
+										ORDER BY umur ASC`, idLantai)
 			if err == nil {
 				defer rowsMonit.Close()
 				for rowsMonit.Next() {
-					var umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip string
-					err := rowsMonit.Scan(&umur, &mati, &culing, &konsumsi, &bb_ekor, &sisa_ayam, &deplesi, &deplesi_persen, &dh, &cum_pakan, &gr_ekor_hari, &cum_kons_pakan, &karung, &adg_pbbh, &fcr, &ip)
+					var umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip, predict, anomali, score string
+					err := rowsMonit.Scan(&umur, &mati, &culing, &konsumsi, &bb_ekor, &sisa_ayam, &deplesi, &deplesi_persen, &dh, &cum_pakan, &gr_ekor_hari, &cum_kons_pakan, &karung, &adg_pbbh, &fcr, &ip, &predict, &anomali, &score)
 					if err == nil {
-						writer.Write([]string{umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip})
+						writer.Write([]string{umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip, predict, anomali, score})
 					}
 				}
 			}
+
+			conclusion, err := GenerateMonitoringConclusion(db, idLantai)
+            if err == nil {
+                writer.Write([]string{"KESIMPULAN DATA MONITORING"})
+                writer.Write([]string{"Total Record", strconv.Itoa(conclusion["total_records"].(int))})
+                writer.Write([]string{"Total Ayam Mati", strconv.Itoa(conclusion["total_mati"].(int))})
+                writer.Write([]string{"Total Ayam Culling", strconv.Itoa(conclusion["total_culing"].(int))})
+                writer.Write([]string{"BB Min/Ekor", strconv.Itoa(conclusion["min_bb"].(int))})
+                writer.Write([]string{"BB Max/Ekor", strconv.Itoa(conclusion["max_bb"].(int))})
+                writer.Write([]string{"Deplesi Rata-rata (%)", fmt.Sprintf("%.2f", conclusion["avg_deplesi"].(float64))})
+                writer.Write([]string{"Daya Hidup Rata-rata (%)", fmt.Sprintf("%.2f", conclusion["avg_dh"].(float64))})
+                writer.Write([]string{"FCR Rata-rata", fmt.Sprintf("%.2f", conclusion["avg_fcr"].(float64))})
+                writer.Write([]string{"IP Rata-rata", fmt.Sprintf("%.2f", conclusion["avg_ip"].(float64))})
+            }
 			writer.Write([]string{}) // Baris kosong antar lantai
 		}
 		_, err = db.Exec("UPDATE kandang SET status = 1 WHERE id = ?", id_kandang)
@@ -161,7 +216,7 @@ func ExportLantaiCSV(db *sql.DB) http.HandlerFunc {
 		defer penjaranganRows.Close()
 
 		// Query data monitoring
-		rows, err := db.Query(`SELECT umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip FROM monit WHERE id_lantai = ? ORDER BY umur ASC`, id_lantai)
+		rows, err := db.Query(`SELECT monit.umur, monit.mati, monit.culing, monit.konsumsi, monit.bb_ekor, monit.sisa_ayam, monit.deplesi, monit.deplesi_persen, monit.dh, monit.cum_pakan, monit.gr_ekor_hari, monit.cum_kons_pakan, monit.karung, monit.adg_pbbh, monit.fcr, monit.ip, predict.predict, predict.anomali, predict.score FROM monit left join predict on monit.id_monit = predict.monit_id WHERE id_lantai = ? ORDER BY umur ASC`, id_lantai)
 		if err != nil {
 			http.Error(w, "Gagal mengambil data monitoring", http.StatusInternalServerError)
 			return
@@ -176,6 +231,7 @@ func ExportLantaiCSV(db *sql.DB) http.HandlerFunc {
 		defer writer.Flush()
 
 		// Tulis header info lantai
+		writer.Write([]string{"Data Lantai"})
 		writer.Write([]string{"No Lantai", "Jenis DOC", "Populasi", "Tanggal Masuk"})
 		writer.Write([]string{noLantai, jenisDoc, strconv.Itoa(populasi), tglMasuk})
 		writer.Write([]string{}) // Baris kosong
@@ -206,16 +262,31 @@ func ExportLantaiCSV(db *sql.DB) http.HandlerFunc {
 
 		// Tulis header kolom monitoring
 		writer.Write([]string{"Data Monitoring"})
-		writer.Write([]string{"Umur", "Mati", "Culing", "Konsumsi", "BB/Ekor", "Sisa Ayam", "Deplesi", "Deplesi %", "Daya Hidup", "Cum Pakan", "gr/ekor/hari", "Cum Kons Pakan", "Karung", "ADG/PBBH", "FCR", "IP"})
+		writer.Write([]string{"Umur", "Mati", "Culing", "Konsumsi", "BB/Ekor", "Sisa Ayam", "Deplesi", "Deplesi %", "Daya Hidup", "Cum Pakan", "gr/ekor/hari", "Cum Kons Pakan", "Karung", "ADG/PBBH", "FCR", "IP", "Prediksi", "Status Anomali", "Skor Anomali"})
 
 		// Tulis data monitoring
 		for rows.Next() {
-			var umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip string
-			err := rows.Scan(&umur, &mati, &culing, &konsumsi, &bb_ekor, &sisa_ayam, &deplesi, &deplesi_persen, &dh, &cum_pakan, &gr_ekor_hari, &cum_kons_pakan, &karung, &adg_pbbh, &fcr, &ip)
+			var umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip, predict, anomali, score string
+					err := rows.Scan(&umur, &mati, &culing, &konsumsi, &bb_ekor, &sisa_ayam, &deplesi, &deplesi_persen, &dh, &cum_pakan, &gr_ekor_hari, &cum_kons_pakan, &karung, &adg_pbbh, &fcr, &ip, &predict, &anomali, &score)
 			if err != nil {
 				continue
 			}
-			writer.Write([]string{umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip})
+			writer.Write([]string{umur, mati, culing, konsumsi, bb_ekor, sisa_ayam, deplesi, deplesi_persen, dh, cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, adg_pbbh, fcr, ip, predict, anomali, score})
 		}
+
+		writer.Write([]string{}) // Baris kosong
+        conclusion, err := GenerateMonitoringConclusion(db, id_lantai)
+        if err == nil {
+            writer.Write([]string{"KESIMPULAN DATA MONITORING"})
+            writer.Write([]string{"Total Record", strconv.Itoa(conclusion["total_records"].(int))})
+            writer.Write([]string{"Total Ayam Mati", strconv.Itoa(conclusion["total_mati"].(int))})
+            writer.Write([]string{"Total Ayam Culling", strconv.Itoa(conclusion["total_culing"].(int))})
+            writer.Write([]string{"BB Min/Ekor", strconv.Itoa(conclusion["min_bb"].(int))})
+            writer.Write([]string{"BB Max/Ekor", strconv.Itoa(conclusion["max_bb"].(int))})
+            writer.Write([]string{"Deplesi Rata-rata (%)", fmt.Sprintf("%.2f", conclusion["avg_deplesi"].(float64))})
+            writer.Write([]string{"Daya Hidup Rata-rata (%)", fmt.Sprintf("%.2f", conclusion["avg_dh"].(float64))})
+            writer.Write([]string{"FCR Rata-rata", fmt.Sprintf("%.2f", conclusion["avg_fcr"].(float64))})
+            writer.Write([]string{"IP Rata-rata", fmt.Sprintf("%.2f", conclusion["avg_ip"].(float64))})
+        }
 	}
 }

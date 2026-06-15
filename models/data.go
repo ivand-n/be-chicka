@@ -3,8 +3,11 @@ package models
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 
 	"github.com/gorilla/mux"
@@ -33,6 +36,30 @@ type Data struct {
 	Ip             float32 `json:"ip"`
 	Ep             float32 `json:"ep"`
 	Id_Lantai      int     `json:"id_lantai"`
+	Prediksi	  *Prediksi `json:"prediksi"`
+}
+
+type Prediksi struct {
+	Id int `json:"id"`
+	Predict int `json:"predict"`
+	Anomali int `json:"anomali"`
+	Score float64 `json:"score"`
+	IdMonit int `json:"id_monit"`
+}
+type RFResponse struct {
+	Predict int `json:"predict"`
+}
+type IFResponse struct {
+	Predict int `json:"predict"`
+	Score   float64 `json:"score"`
+}
+type PredictResponse struct {
+	MonitID int `json:"monit_id"`
+	Umur 	int `json:"umur"`
+	Date 	string `json:"date"`
+	Predict int `json:"predict"`
+	Anomali int `json:"anomali"`
+	Score   float64 `json:"score"`
 }
 
 // get all data
@@ -248,8 +275,41 @@ func CreateData(db *sql.DB) http.HandlerFunc {
 			adgPbbh = 0 // Jika adg awal adalah 0, adgPbbh juga harus 0 untuk menghindari pembagian dengan nol
 		}
 		tonase := float32(input.BbEkor) * (float32(sisaAyam)) / 1000 // Tonase dalam kg
-		fcr := float64(cumKonsPakan) / float64(input.BbEkor)
+		fcr := float64(cumPakan) / float64(tonase)
 		ip := (float32(input.BbEkor) / 1000) * float32(dh) / (float32(fcr) * float32(newUmur)) * 100
+
+		// tonase dan ip apabila sudah ada penjarangan
+		
+		rows, err = db.Query("select umur, ekor, kg from penjarangan where id_lantai = ?", idLantai)
+		if err != nil {
+			http.Error(w, "Failed to check previous data penjarangan", http.StatusInternalServerError)
+			return
+		}
+		defer rows.Close()
+		var totalumurekor, totalbb float64
+		var totalekor int
+		for rows.Next() {
+			var umur float64
+			var ekor int
+			var kg float64
+			if err := rows.Scan(&umur, &ekor, &kg); err != nil {
+				http.Error(w, "Failed to scan previous data penjarangan", http.StatusInternalServerError)
+				return
+			}
+			totalumurekor += umur * float64(ekor)
+			totalekor += ekor
+			totalbb += kg
+		}
+		var rerataUmur float64
+		var reratakg float32
+		if totalekor > 0 {
+			rerataUmur = ((float64(newUmur)*float64(sisaAyam)) + totalumurekor) / (float64(sisaAyam) + float64(totalekor))
+			tonase = (input.BbEkor / 1000) * float32(sisaAyam) + float32(totalbb)
+			fcr = float64(cumPakan) / float64(tonase)
+			reratakg = tonase / (float32(sisaAyam)+float32(totalekor))
+			ip = reratakg * float32(dh) / (float32(fcr) * float32(rerataUmur)) * 100
+		}
+
 		if adgPbbh == 0 {
 			ip = 0 // Jika adg awal adalah 0, ip juga harus 0 untuk menghindari pembagian dengan nol
 		}
@@ -296,6 +356,11 @@ func CreateData(db *sql.DB) http.HandlerFunc {
 			log.Println("Error getting last insert ID:", err)
 			return
 		}
+		_, err = db.Exec(`insert into rerata (id_monit, rerataumur, reratabb) values (?, ?, ?)`,
+			lastInsertID, rerataUmur, reratakg)
+		if err != nil {
+			log.Println("Error Insert Rerata :", err)
+		}
 
 		// int id lantai
 		idLantaiInt, err := strconv.Atoi(idLantai)
@@ -303,6 +368,82 @@ func CreateData(db *sql.DB) http.HandlerFunc {
 			http.Error(w, "Invalid id_lantai", http.StatusBadRequest)
 			log.Println("Error converting id_lantai to int:", err)
 			return
+		}
+		if newUmur >= 2 && newUmur <= 31 {
+			qrf := url.Values{}
+			qrf.Set("umur", strconv.Itoa(newUmur))
+			qrf.Set("mati", strconv.Itoa(input.Mati))
+			qrf.Set("culing", strconv.Itoa(input.Culing))
+			qrf.Set("sisa_ayam", strconv.Itoa(sisaAyam))
+			qrf.Set("konsumsi", strconv.Itoa(input.Konsumsi))
+			qrf.Set("gr_ekor_hari", fmt.Sprintf("%.2f", grEkorHari))
+			qrf.Set("bb_ekor", fmt.Sprintf("%.2f", input.BbEkor))
+			qrf.Set("adg", fmt.Sprintf("%.2f", adgPbbh))
+			qrf.Set("fcr", fmt.Sprintf("%.2f", fcr))
+	
+			qif := url.Values{}
+			qif.Set("umur", strconv.Itoa(newUmur))
+			qif.Set("mati", strconv.Itoa(input.Mati))
+			qif.Set("culing", strconv.Itoa(input.Culing))
+			qif.Set("ip", fmt.Sprintf("%.2f", ip))
+	
+			urlrf := "https://predict-1hym.onrender.com/predict/rf?" + qrf.Encode()
+			urlif := "https://predict-1hym.onrender.com/predict/if?" + qif.Encode()
+	
+			resprf, err := http.Get(urlrf)
+			if err != nil {
+				http.Error(w, "Failed to get RF prediction", http.StatusInternalServerError)
+				return
+			}
+			defer resprf.Body.Close()
+	
+			respif, err := http.Get(urlif)
+			if err != nil {
+				http.Error(w, "Failed to get IF prediction", http.StatusInternalServerError)
+				return
+			}
+			println(respif)
+			defer respif.Body.Close()
+			body, err := io.ReadAll(resprf.Body)
+			if err != nil {
+				http.Error(w, "Failed to read RF prediction response", http.StatusInternalServerError)
+				return
+			}
+			bodyif, err := io.ReadAll(respif.Body)
+			if err != nil {
+				http.Error(w, "Failed to read IF prediction response", http.StatusInternalServerError)
+				return
+			}
+			var rfresult RFResponse
+			err = json.Unmarshal(body, &rfresult)
+			if err != nil {
+				http.Error(w, "Failed to parse RF prediction response", http.StatusInternalServerError)
+				log.Println("Error parsing RF Response:", err)
+				return
+			}
+			var ifresult IFResponse
+			err = json.Unmarshal(bodyif, &ifresult)
+			if err != nil {
+				http.Error(w, "Failed to parse IF prediction response", http.StatusInternalServerError)
+				log.Println("Error parsing IF Response:", err)
+				return
+			}
+			prediksi := Prediksi{
+				Predict: rfresult.Predict,
+				Anomali: ifresult.Predict,
+				Score:   ifresult.Score,
+				IdMonit: int(lastInsertID),
+			}
+			println("predict", prediksi.Predict)
+			println("anomali", prediksi.Anomali)
+			println("score", prediksi.Score)
+			println("id", prediksi.IdMonit)
+			_, err = db.Exec(`
+			INSERT INTO predict (predict, anomali, score, monit_id) values (?, ?, ?, ?)`,
+				prediksi.Predict, prediksi.Anomali, prediksi.Score, prediksi.IdMonit)
+			if err != nil {
+				log.Println("Error Insert Predict :",err)
+			}		
 		}
 
 		// prepare response
@@ -324,6 +465,7 @@ func CreateData(db *sql.DB) http.HandlerFunc {
 			Adg_Pbbh:       adgPbbh,
 			Fcr:            fcr,
 			Ip:             ip,
+			Ep:			 	ep,
 			Id_Lantai:      idLantaiInt,
 		}
 
@@ -647,6 +789,14 @@ func DeleteData(db *sql.DB) http.HandlerFunc {
 			return
 		}
 
+		// hapus predict terkait
+		_, err = db.Exec("DELETE FROM predict WHERE monit_id = ?", idMonit)
+		if err != nil {
+			http.Error(w, "Failed to delete related predict data", http.StatusInternalServerError)
+			log.Println("Error deleting related predict data:", err)
+			return
+		}
+
 		// Hapus monit
 		result, err := db.Exec("DELETE FROM monit WHERE id_lantai = ? AND id_monit = ?", idLantai, idMonit)
 		if err != nil {
@@ -679,5 +829,40 @@ func DeleteData(db *sql.DB) http.HandlerFunc {
 		// Kirim respons sukses
 		w.WriteHeader(http.StatusOK)
 		json.NewEncoder(w).Encode(map[string]string{"message": "Data deleted successfully"})
+	}
+}
+
+func GetPredict(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		vars := mux.Vars(r)
+		idLantai := vars["id_lantai"]
+
+		rows, err := db.Query(`
+				select m.id_monit, m.umur, m.date, p.predict, p.anomali, p.score
+				from predict p
+				join monit m on p.monit_id = m.id_monit
+				where m.id_lantai = ?
+				order by m.umur ASC`,
+			idLantai)
+		if err != nil {
+			http.Error(w, "Failed to fetch latest prediksi", http.StatusInternalServerError)
+			log.Println("Error fetching latest prediksi:", err)
+			return
+		}
+		defer rows.Close()
+
+		var pred []PredictResponse
+		for rows.Next() {
+			var a PredictResponse
+			if err := rows.Scan(&a.MonitID, &a.Umur, &a.Date, &a.Predict, &a.Anomali, &a.Score); err != nil {
+				http.Error(w, "Failed to scan prediksi row", http.StatusInternalServerError)
+				log.Println("Error scanning prediksi row:", err)
+				return
+			}
+			pred = append(pred, a)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+        json.NewEncoder(w).Encode(pred)
 	}
 }

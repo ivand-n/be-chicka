@@ -477,60 +477,120 @@ func UpdateKandang(db *sql.DB) http.HandlerFunc {
 }
 
 func DeleteKandang(db *sql.DB) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		vars := mux.Vars(r)
-		id_kandang := vars["id_kandang"]
+    return func(w http.ResponseWriter, r *http.Request) {
+        vars := mux.Vars(r)
+        id_kandang := vars["id_kandang"]
 
-		kandangID, err := strconv.Atoi(id_kandang)
-		if err != nil {
-			http.Error(w, "Invalid kandang_id", http.StatusBadRequest)
-			return
-		}
+        kandangID, err := strconv.Atoi(id_kandang)
+        if err != nil {
+            http.Error(w, "Invalid kandang_id", http.StatusBadRequest)
+            return
+        }
 
-		tx, err := db.Begin()
-		if err != nil {
-			http.Error(w, "Failed to begin transaction", http.StatusInternalServerError)
-			return
-		}
+        tx, err := db.Begin()
+        if err != nil {
+            http.Error(w, "Failed to begin transaction", http.StatusInternalServerError)
+            return
+        }
 
-		// Hapus monit yang terkait dengan lantai di kandang ini
-		_, err = tx.Exec(`DELETE FROM monit WHERE id_lantai IN (SELECT id_lantai FROM lantai WHERE id_kandang = ?)`, kandangID)
-		if err != nil {
-			tx.Rollback()
-			http.Error(w, "Gagal menghapus data monit: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+        // Hapus predict yang terkait dengan monit di lantai kandang ini
+        _, err = tx.Exec(`
+            DELETE FROM predict 
+            WHERE monit_id IN (
+                SELECT id_monit FROM monit 
+                WHERE id_lantai IN (
+                    SELECT id_lantai FROM lantai WHERE id_kandang = ?
+                )
+            )`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data predict: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting predict:", err)
+            return
+        }
 
-		// Hapus lantai yang terkait dengan kandang ini
-		_, err = tx.Exec(`DELETE FROM lantai WHERE id_kandang = ?`, kandangID)
-		if err != nil {
-			tx.Rollback()
-			http.Error(w, "Gagal menghapus data lantai: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+        // Hapus OVK yang terkait dengan lantai di kandang ini
+        _, err = tx.Exec(`
+            DELETE FROM ovk 
+            WHERE id_lantai IN (
+                SELECT id_lantai FROM lantai WHERE id_kandang = ?
+            )`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data OVK: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting OVK:", err)
+            return
+        }
 
-		// Hapus kandang
-		result, err := tx.Exec(`DELETE FROM kandang WHERE id=?`, kandangID)
-		if err != nil {
-			tx.Rollback()
-			http.Error(w, "Gagal menghapus data kandang: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+        // Hapus penjarangan yang terkait dengan lantai di kandang ini
+        _, err = tx.Exec(`
+            DELETE FROM penjarangan 
+            WHERE id_lantai IN (
+                SELECT id_lantai FROM lantai WHERE id_kandang = ?
+            )`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data penjarangan: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting penjarangan:", err)
+            return
+        }
 
-		rowsAffected, _ := result.RowsAffected()
-		if rowsAffected == 0 {
-			tx.Rollback()
-			http.Error(w, "Kandang tidak ditemukan", http.StatusNotFound)
-			return
-		}
+        // Hapus monit yang terkait dengan lantai di kandang ini
+        _, err = tx.Exec(`
+            DELETE FROM monit 
+            WHERE id_lantai IN (
+                SELECT id_lantai FROM lantai WHERE id_kandang = ?
+            )`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data monit: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting monit:", err)
+            return
+        }
 
-		if err := tx.Commit(); err != nil {
-			http.Error(w, "Failed to commit transaction", http.StatusInternalServerError)
-			return
-		}
+        // Hapus lantai yang terkait dengan kandang ini
+        _, err = tx.Exec(`DELETE FROM lantai WHERE id_kandang = ?`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data lantai: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting lantai:", err)
+            return
+        }
 
-		w.WriteHeader(http.StatusNoContent)
-	}
+        // Hapus userkandang yang terkait dengan kandang ini
+        _, err = tx.Exec(`DELETE FROM userkandang WHERE kandang = ?`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus relasi user kandang: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting userkandang:", err)
+            return
+        }
+
+        // Hapus kandang
+        result, err := tx.Exec(`DELETE FROM kandang WHERE id = ?`, kandangID)
+        if err != nil {
+            tx.Rollback()
+            http.Error(w, "Gagal menghapus data kandang: "+err.Error(), http.StatusInternalServerError)
+            log.Println("Error deleting kandang:", err)
+            return
+        }
+
+        rowsAffected, _ := result.RowsAffected()
+        if rowsAffected == 0 {
+            tx.Rollback()
+            http.Error(w, "Kandang tidak ditemukan", http.StatusNotFound)
+            return
+        }
+
+        // Commit transaksi
+        if err := tx.Commit(); err != nil {
+            http.Error(w, "Failed to commit transaction", http.StatusInternalServerError)
+            log.Println("Error committing transaction:", err)
+            return
+        }
+
+        w.WriteHeader(http.StatusNoContent)
+    }
 }
 
 func Inisiasi(db *sql.DB) http.HandlerFunc {

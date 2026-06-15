@@ -92,42 +92,101 @@ func GetLantai(db *sql.DB) http.HandlerFunc {
 		json.NewEncoder(w).Encode(lantai)
 	}
 }
+
+type CreateLantaiRequest struct {
+No_Lantai int     `json:"no_lantai"`
+Jenis_DOC string  `json:"jenis_doc"`
+Populasi  int     `json:"populasi"`
+Tgl_Masuk string  `json:"tgl_masuk"`
+BbEkor    float32 `json:"bb_ekor"`
+}
+
 func CreateLantai(db *sql.DB) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		vars := mux.Vars(r)
-		id_kandang := vars["id_kandang"]
+    return func(w http.ResponseWriter, r *http.Request) {
+        vars := mux.Vars(r)
+        idKandang := vars["id_kandang"]
 
-		var lantai Lantai
-		if err := json.NewDecoder(r.Body).Decode(&lantai); err != nil {
-			fmt.Println("Error decoding JSON:", err)
-			http.Error(w, "Invalid request payload", http.StatusBadRequest)
-			return
-		}
+        kandangID, err := strconv.Atoi(idKandang)
+        if err != nil {
+            http.Error(w, "Invalid kandang_id", http.StatusBadRequest)
+            return
+        }
 
-		// Konversi id_kandang ke int
-		kandangID, err := strconv.Atoi(id_kandang)
-		if err != nil {
-			fmt.Println("Error :", err)
-			http.Error(w, "Invalid kandang_id", http.StatusBadRequest)
-			return
-		}
+        var input CreateLantaiRequest
+        if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+            http.Error(w, "Invalid request payload", http.StatusBadRequest)
+            return
+        }
 
-		query := `INSERT INTO lantai (no_lantai, jenisdoc, populasi, tgl_masuk, id_kandang)
-                  VALUES (?, ?, ?, ?, ?)`
-		result, err := db.Exec(query, lantai.No_Lantai, lantai.Jenis_DOC, lantai.Populasi, lantai.Tgl_Masuk, kandangID)
-		if err != nil {
-			fmt.Println("Error :", err)
-			http.Error(w, "Gagal menambah lantai: "+err.Error(), http.StatusInternalServerError)
-			return
-		}
+        tx, err := db.Begin()
+        if err != nil {
+            http.Error(w, "Failed to begin transaction", http.StatusInternalServerError)
+            return
+        }
+        defer tx.Rollback()
 
-		lastID, _ := result.LastInsertId()
-		lantai.ID = int(lastID)
-		lantai.KandangID = kandangID
+        queryLantai := `INSERT INTO lantai (no_lantai, jenisdoc, populasi, tgl_masuk, id_kandang)
+                        VALUES (?, ?, ?, ?, ?)`
+        result, err := tx.Exec(queryLantai, input.No_Lantai, input.Jenis_DOC, input.Populasi, input.Tgl_Masuk, kandangID)
+        if err != nil {
+            http.Error(w, "Gagal menambah lantai: "+err.Error(), http.StatusInternalServerError)
+            return
+        }
 
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(lantai)
-	}
+        lantaiID, err := result.LastInsertId()
+        if err != nil {
+            http.Error(w, "Gagal mengambil ID lantai", http.StatusInternalServerError)
+            return
+        }
+
+        deplesi := 0
+        deplesiPersen := float32(0)
+        sisaAyam := input.Populasi
+        dh := float32(0)
+        cumPakan := 0
+        grEkorHari := float32(0)
+        cumKonsPakan := float32(0)
+        karung := 0
+        dg := float32(0)
+        adgPbbh := float32(0)
+        tonase := input.BbEkor * float32(sisaAyam) / 1000
+        fcr := float64(0)
+        ip := float32(0)
+        ep := float32(0)
+
+        queryMonit := `
+            INSERT INTO monit (
+                umur, mati, culing, deplesi, deplesi_persen, sisa_ayam, dh, konsumsi,
+                cum_pakan, gr_ekor_hari, cum_kons_pakan, karung, bb_ekor, dg,
+                adg_pbbh, tonase, fcr, ip, ep, id_lantai
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `
+        _, err = tx.Exec(
+            queryMonit,
+            0, 0, 0, deplesi, deplesiPersen, sisaAyam, dh, 0,
+            cumPakan, grEkorHari, cumKonsPakan, karung, input.BbEkor, dg,
+            adgPbbh, tonase, fcr, ip, ep, lantaiID,
+        )
+        if err != nil {
+            http.Error(w, "Gagal menambah monit awal: "+err.Error(), http.StatusInternalServerError)
+            return
+        }
+
+        if err := tx.Commit(); err != nil {
+            http.Error(w, "Failed to commit transaction", http.StatusInternalServerError)
+            return
+        }
+
+        w.Header().Set("Content-Type", "application/json")
+        json.NewEncoder(w).Encode(map[string]interface{}{
+            "id":         lantaiID,
+            "no_lantai":  input.No_Lantai,
+            "jenis_doc":  input.Jenis_DOC,
+            "populasi":   input.Populasi,
+            "tgl_masuk":  input.Tgl_Masuk,
+            "kandang_id": kandangID,
+        })
+    }
 }
 
 func UpdateLantai(db *sql.DB) http.HandlerFunc {
